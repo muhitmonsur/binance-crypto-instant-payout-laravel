@@ -14,7 +14,7 @@ Laravel SDK to connecting payerurl API .
 ---
 ## Overview
 
-This payment gateway lets customers pay directly on your store's checkout page. Once paid, the order automatically confirms via instant webhooks. Store owners can view complete transaction records in their PayerURL dashboard. PayerURL is safe, secure, and uses real-time exchange rates.
+This payment gateway sends customers to a secure PayerURL checkout page. Once they pay, your app is told through an instant webhook so you can confirm the order. Store owners can view complete transaction records in their PayerURL dashboard. PayerURL is safe, secure, and uses real-time exchange rates.
 
 Depending on your PayerURL settings, your checkout offers:
 
@@ -35,9 +35,9 @@ Depending on your PayerURL settings, your checkout offers:
 | 🌍 **169+ fiat currencies** | USD, EUR, GBP, CAD and more — converted at live rates |
 | ⚡ **10-minute integration** | Simple composer install, clear docs, copy-paste code |
 | 🔒 **No KYC for basic accounts** | Start accepting payments without identity verification |
-| 📱 **Binance QR Code payments** | Customers scan and pay without leaving your app |
-| 💸 **Zero hidden fees** | No network surcharges or platform fees on the plugin |
-| 🛠️ **Laravel 8, 9, 10, 11 ready** | Works with any modern Laravel version |
+| 📱 **Binance QR Code payments** | Customers scan and pay with their personal Binance app |
+| 💸 **Zero hidden fees** | No network surcharges or platform fees on the package |
+| 🛠️ **Laravel 7 to 13** | Works with Laravel 7, 8, 9, 10, 11, 12 and 13 |
 
 ---
 
@@ -90,10 +90,10 @@ use Payerurl\Payerurl;
 public function pay()
 {
     $invoiceId = 'LRB-' . time();
-    $amount    = 1000; // $1000.00
+    $amount    = 1000; // $1000.00 (main currency unit, not cents)
     $currency  = 'usd';
 
-    // $orderItems Is optional
+    // Order items. Pass an empty array [] if you don't want to send items.
     $orderItems = [
         [
             'name' => str_replace(' ', '_', 'Order item name'), // Replace spaces with '_' , no space allowed
@@ -126,13 +126,17 @@ Send the customer to `$response['redirectUrl']` — they pay with crypto, you re
 
 ## 🌐 Supported Cryptocurrencies & Networks
 
-| Currency | Networks |
+| Currency | Network / Method |
 |---|---|
-| **USDT** | TRC20 (Tron), ERC20 (Ethereum), BEP20 (BSC) |
-| **USDC** | ERC20 (Ethereum), BEP20 (BSC) |
-| **Bitcoin (BTC)** | Bitcoin Network |
+| **Bitcoin (BTC)** | Bitcoin |
 | **Ethereum (ETH)** | ERC20 |
-| **Binance Pay** | Binance QR Code |
+| **USDT** | TRC20 (TRON), ERC20 (Ethereum), BEP20 (BSC) |
+| **USDC** | ERC20 (Ethereum), BEP20 (BSC) |
+| **TON** | The Open Network |
+| **Binance Pay** | Binance QR Code (scan to pay with a personal Binance account) |
+| **XPUB addresses** | HD wallet, a new receiving address for every order |
+
+Which of these your customers see depends on the wallets you set up in your [PayerURL dashboard](https://dash.payerurl.com).
 
 ---
 
@@ -141,17 +145,20 @@ Send the customer to `$response['redirectUrl']` — they pay with crypto, you re
 ### 📌 Function Signature
 
 ```php
-payment($invoiceId, $amount, $currency = 'usd', $data)
+Payerurl::payment($invoiceId, $amount, $currency, $data, $orderItems)
 ```
 
-### ✅ Required Parameters
+Pass all five arguments in this order.
+
+### ✅ Parameters
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
-| `$invoiceId` | string | Yes | Unique Order ID |
-| `$amount` | int | Yes | Amount in smallest unit (e.g., cents) |
-| `$currency` | string | No | Default: `usd` |
-| `$data` | array | Yes | Customer & URL information |
+| `$invoiceId` | string | Yes | Unique order ID |
+| `$amount` | int or float | Yes | Order total in the main currency unit, for example `1000` = $1000.00 and `19.99` = $19.99. Not cents. |
+| `$currency` | string | Yes | Lowercase currency code, for example `usd` |
+| `$data` | array | Yes | Customer and URL information (see below) |
+| `$orderItems` | array | Yes | List of items, each with `name` (no spaces, use `_`), `qty` and `price`. Pass `[]` if you have none. |
 
 ### 📦 `$data` Array Structure
 
@@ -175,7 +182,7 @@ $data = [
 2. Customer is redirected to a secure hosted checkout page
 3. Customer **scans the QR code** with their Binance app
 4. Payment is confirmed and funds land **directly in your wallet**
-5. Your `notify_url` receives a webhook with the order status update
+5. The package's webhook route (`POST /payerurl/notify`) receives the payment result and fires an event your app listens to
 
 No bank accounts. No intermediaries. No waiting.
 
@@ -221,7 +228,9 @@ public function handle(PaymentNotifySuccess $event): void
 }
 ```
 
-> If your app uses the `web` middleware group on this route, exclude CSRF for the webhook in `bootstrap/app.php` or `VerifyCsrfMiddleware` (`payerurl/notify`).
+> The webhook route has no middleware by default, so CSRF checks don't apply. If you add the `web` group through `payerurl.route.middleware` in `config/payerurl.php`, exclude `payerurl/notify` from CSRF:
+> - Laravel 11 and newer: in `bootstrap/app.php`, call `$middleware->validateCsrfTokens(except: ['payerurl/notify']);`
+> - Laravel 10 and older: add `'payerurl/notify'` to the `$except` array in `app/Http/Middleware/VerifyCsrfToken.php`
 
 Optional logging: set `PAYERURL_LOG_NOTIFICATIONS=true` in `.env`.
 
@@ -234,7 +243,7 @@ Your Laravel App → PayerURL API → Checkout Page → Customer Pays (Binance/C
                                                             ↓
 Your Wallet ← Funds (instant) ← Payment Verified ← Blockchain
                                                             ↓
-              Your notify_url ← Webhook (order status update)
+Your app (POST /payerurl/notify) ← Webhook (order status update)
 ```
 
 ---
@@ -255,7 +264,7 @@ Your Wallet ← Funds (instant) ← Payment Verified ← Blockchain
 ```php
 [
     'status'  => false,
-    'message' => 'Something went wrong. Please try again.'
+    'message' => 'Something went wrong'
 ]
 ```
 
@@ -263,32 +272,17 @@ Your Wallet ← Funds (instant) ← Payment Verified ← Blockchain
 
 ## 🛒 Description
 
-This SDK, powered by [PayerURL](https://payerurl.com), is a **non-custodial** crypto payment gateway that connects WooCommerce directly to your wallets. Payments receive in your wallet instantly, with no middlemen.
+This SDK, powered by [PayerURL](https://payerurl.com), is a **non-custodial** crypto payment gateway that connects your Laravel app directly to your wallets. Payments arrive in your wallet instantly, with no middlemen.
 
-With **XPUB (Extended Public Key)** support, the plugin can rotate through unlimited receiving addresses. This suits high-volume stores, crypto exchanges, and enterprise merchants.
+With **XPUB (Extended Public Key)** support, PayerURL can rotate through unlimited receiving addresses. This suits high-volume stores, crypto exchanges, and enterprise merchants.
 
 ### ⚙️ How It Works
 
-1. The customer picks a cryptocurrency at checkout.
+1. Your app calls `Payerurl::payment()` and redirects the customer to the returned checkout URL.
 2. Your fiat price (USD, EUR, GBP, JPY, CAD, AUD and 160+ more) is converted at the **live exchange rate**.
-3. The customer pays on-chain or with Binance Pay.
+3. The customer picks a cryptocurrency and pays on-chain or with Binance Pay.
 4. Once the payment is confirmed, funds are credited **instantly to your wallet**.
-5. The WooCommerce order moves to **Processing** automatically through the API webhook. No manual steps are needed.
-
----
-
-### 🌐 Supported Cryptocurrencies
-
-| Currency | Network / Method | Notes |
-|---|---|---|
-| **Bitcoin (BTC)** | Bitcoin | The world's #1 cryptocurrency |
-| **Ethereum (ETH)** | ERC20 | Leading smart-contract blockchain |
-| **USDT** | TRC20 (TRON) | Ultra-low fees |
-| **USDT** | ERC20 (Ethereum) | Tether on Ethereum |
-| **USDC** | ERC20 (Ethereum) | Trusted stablecoin |
-| **Binance QR Code** | Scan-to-pay | Contactless |
-| **TON** | The Open Network | |
-| **XPUB addresses** | HD wallet | Auto-rotating, unlimited transactions |
+5. PayerURL calls the package's webhook, which fires `PaymentNotifySuccess`. Your listener marks the order as paid.
 
 ---
 
@@ -297,21 +291,15 @@ With **XPUB (Extended Public Key)** support, the plugin can rotate through unlim
 | Feature | Detail |
 |---|---|
 | 🔑 **XPUB integration** | A unique address is generated for every order, for mass-volume transactions |
-| 🔗 **10+ crypto networks** | BTC, ETH, USDT (TRC20/ERC20), USDC (ERC20), Binance Pay, Binance QR, TON and more |
+| 🔗 **Many crypto networks** | BTC, ETH, USDT (TRC20/ERC20/BEP20), USDC (ERC20/BEP20), TON and Binance Pay |
 | 💱 **169+ fiat currencies** | USD, EUR, GBP, JPY, CAD, AUD, INR and more, at real-time rates |
 | 🏦 **Non-custodial & trustless** | Funds go straight to your wallet. We never hold your crypto |
 | 🆓 **No KYC** | No identity verification on the Basic (free) plan |
 | 🚫 **No bank account needed** | Accept crypto with no traditional banking setup |
 | 💳 **Buy crypto with card or bank** | Customers can pay with Visa, Mastercard, credit/debit card or bank transfer. It is auto-converted to crypto for you |
-| ⏳ **Pay Later** | Flexible payment timing for customers |
-| ➗ **Auto partial-payment handling** | Order is marked *Processing* when ≥ 90% of the payment is received |
-| 🏷️ **Crypto discounts** | Offer crypto-specific discounts to encourage on-chain payments |
 | 📈 **Live exchange rate** | Real-time crypto/fiat conversion at checkout |
-| 🧱 **WooCommerce Blocks compatible** | Fully supports the modern checkout blocks |
-| 🚀 **HPOS compatible** | Ready for WooCommerce High-Performance Order Storage |
-| 🌍 **5 languages** | English, Spanish, Russian, Arabic and Portuguese |
-| ⚡ **Easy API key setup** | One-click credential check and save |
-| 📖 **Free & open source** | No hidden fees on the plugin itself |
+| 🔔 **Laravel events** | Verified webhooks fire `PaymentNotifySuccess` and `PaymentNotifyCancelled` |
+| 📖 **Free & open source** | MIT licensed, no hidden fees on the package itself |
 
 ---
 
@@ -335,7 +323,7 @@ With **XPUB (Extended Public Key)** support, the plugin can rotate through unlim
 | 🌐 Website | [payerurl.com](https://payerurl.com) |
 | 📧 Email | support@payerurl.com |
 | 📊 Dashboard | [dash.payerurl.com](https://dash.payerurl.com) |
-| 🔴 Live Demo | [payerurl.com](https://laravel.payerurl.com/) |
+| 🔴 Live Demo | [laravel.payerurl.com](https://laravel.payerurl.com/) |
 
 ---
 
