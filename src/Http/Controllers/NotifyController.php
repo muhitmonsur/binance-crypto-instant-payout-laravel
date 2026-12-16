@@ -5,6 +5,8 @@ namespace Payerurl\Http\Controllers;
 use Illuminate\Routing\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
+use Payerurl\Events\PaymentNotifyCancelled;
+use Payerurl\Events\PaymentNotifySuccess;
 
 class NotifyController extends Controller
 {
@@ -12,42 +14,52 @@ class NotifyController extends Controller
     {
         /**
          * Payerurl API credentials
+         *
+         * Refuse every callback until both credentials are configured.
+         * Verifying against an empty key would let anyone forge a valid signature.
          */
-        $payerurl_public_key = config('payerurl.public_key');
-        $payerurl_secret_key = config('payerurl.secret_key');
+        $payerurl_public_key = (string) config('payerurl.public_key');
+        $payerurl_secret_key = (string) config('payerurl.secret_key');
 
-        $headers = $request->headers->all();
-        $auth = [];
+        if (trim($payerurl_public_key) === '' || trim($payerurl_secret_key) === '') {
+            return response()->json([
+                'status' => 2030,
+                'message' => 'Payerurl credentials are not configured'
+            ], 403);
+        }
 
-        // Get Authorization Header
-        if (!$request->header('Authorization')) {
-
-            if (!$request->has('authStr')) {
-                return response()->json([
-                    'status' => 2030,
-                    'message' => 'Authorization not found'
-                ]);
-            }
-
-            $authStr_post = base64_decode($request->authStr);
-            $auth = explode(':', $authStr_post);
-
+        /**
+         * Get Authorization (header, or authStr field as fallback)
+         */
+        if ($request->header('Authorization')) {
+            $authStr = preg_replace('/^Bearer\s+/i', '', (string) $request->header('Authorization'));
+        } elseif ($request->has('authStr')) {
+            $authStr = (string) $request->input('authStr');
         } else {
+            return response()->json([
+                'status' => 2030,
+                'message' => 'Authorization not found'
+            ], 401);
+        }
 
-            $authStr = str_replace('Bearer ', '', $request->header('Authorization'));
-            $authStr = base64_decode($authStr);
-            $auth = explode(':', $authStr);
+        $decoded = base64_decode($authStr, true);
+        $auth = $decoded === false ? [] : explode(':', $decoded, 2);
+
+        if (count($auth) !== 2 || $auth[0] === '' || $auth[1] === '') {
+            return response()->json([
+                'status' => 2030,
+                'message' => 'Authorization not valid'
+            ], 401);
         }
 
         /**
          * Check Public Key
          */
-        if (!isset($auth[0]) || $payerurl_public_key != $auth[0]) {
-
+        if (!hash_equals($payerurl_public_key, $auth[0])) {
             return response()->json([
                 'status' => 2030,
                 'message' => "Public key doesn't match"
-            ]);
+            ], 401);
         }
 
         /**
@@ -67,10 +79,26 @@ class NotifyController extends Controller
         ];
 
         /**
+         * Signature check
+         *
+         * Runs before any status is handled, so cancellations are verified too.
+         */
+        $signed = $GETDATA;
+        ksort($signed);
+
+        $signature = hash_hmac('sha256', http_build_query($signed), $payerurl_secret_key);
+
+        if (!hash_equals($signature, $auth[1])) {
+            return response()->json([
+                'status' => 2030,
+                'message' => 'Signature not matched'
+            ], 401);
+        }
+
+        /**
          * Validation
          */
         if (empty($GETDATA['transaction_id'])) {
-
             return response()->json([
                 'status' => 2050,
                 'message' => 'Transaction ID not found'
@@ -78,17 +106,21 @@ class NotifyController extends Controller
         }
 
         if (empty($GETDATA['order_id'])) {
-
             return response()->json([
                 'status' => 2050,
                 'message' => 'Order ID not found'
             ]);
         }
 
+        if (config('payerurl.log_notifications', false)) {
+            Log::info('Payerurl Callback', $GETDATA);
+        }
+
         /**
          * Order Cancelled
          */
         if ($GETDATA['status_code'] == 20000) {
+            event(new PaymentNotifyCancelled($GETDATA));
 
             return response()->json([
                 'status' => 20000,
@@ -100,40 +132,17 @@ class NotifyController extends Controller
          * Order Not Complete
          */
         if ($GETDATA['status_code'] != 200) {
-
             return response()->json([
                 'status' => 2050,
                 'message' => 'Order not complete'
             ]);
         }
 
-        /**
-         * ADVANCE SECURITY CHECK
-         */
-        ksort($GETDATA);
-
-        $args = http_build_query($GETDATA);
-
-        // Correct Signature Generate
-        $signature = hash_hmac('sha256', $args, $payerurl_secret_key);
-
-        if (!isset($auth[1]) || !hash_equals($signature, $auth[1])) {
-
-            return response()->json([
-                'status' => 2030,
-                'message' => 'Signature not matched'
-            ]);
-        }
-
-        /**
-         * Log Data
-         */
-        Log::channel('single')->info('Payerurl Callback', $GETDATA);
+        event(new PaymentNotifySuccess($GETDATA));
 
         return response()->json([
             'status' => 2040,
-            'message' => $GETDATA
+            'message' => 'Order updated successfully'
         ]);
-
     }
 }

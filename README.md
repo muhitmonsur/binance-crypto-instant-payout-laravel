@@ -188,7 +188,9 @@ After payment, Payerurl POSTs to the package endpoint automatically:
 - **URL:** `POST {APP_URL}/payerurl/notify`
 - **Route name:** `payerurl.notify`
 
-Verification (public key, signature, order fields) is handled by the package. On successful payment (`status_code` 200), it fires `Payerurl\Events\PaymentNotifySuccess`.
+Verification (public key, signature, order fields) is handled by the package. Every callback is rejected until both `PAYERURL_PUBLIC_KEY` and `PAYERURL_SECRET_KEY` are set. On successful payment (`status_code` 200), it fires `Payerurl\Events\PaymentNotifySuccess`. On a cancelled payment (`status_code` 20000), it fires `Payerurl\Events\PaymentNotifyCancelled`.
+
+> **Important:** in your listener, only update orders that were placed with Payerurl, and check that the received amount matches the order total. Never change an order that was paid with another payment method.
 
 Listen in `app/Providers/EventServiceProvider.php`:
 
@@ -208,7 +210,14 @@ Example listener:
 public function handle(PaymentNotifySuccess $event): void
 {
     $orderId = $event->payload['order_id'];
-    // Update your order status here
+
+    $order = Order::find($orderId);
+    if (!$order || $order->payment_method !== 'payerurl' || $order->is_paid) {
+        return; // not a Payerurl order, or already handled
+    }
+
+    // Check $event->payload['confirm_rcv_amnt'] against the order total,
+    // then update your order status here
 }
 ```
 
